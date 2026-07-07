@@ -44,11 +44,14 @@
 
 #include "../utilities.hpp"
 
+using enum FunctionReturnType;
+
 namespace PVCHelper {
     QList<QStandardItem*> make_child_palette_tuple(const QString& type, const QString& name) {
         auto* typeItem = new QStandardItem(type);
         auto* nameItem = new QStandardItem(name);
         typeItem->setFlags(typeItem->flags() & ~Qt::ItemIsEditable);
+        nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
         typeItem->setData(type, Qt::UserRole + 1);
         typeItem->setData(name, Qt::UserRole + 2);
         nameItem->setData(type, Qt::UserRole + 1);
@@ -97,6 +100,35 @@ ProjectView::~ProjectView() {
     }
 }
 
+/** Re-emits a parsed DOM node through the QXmlStreamWriter. Doing this 
+ * through the writer allows us to write inline xml (as in <Fun/> blocks) properly.
+ */ 
+static void writeDomNode(QXmlStreamWriter& xmlWriter, const QDomNode& node) {
+    if (node.isElement()) {
+        QDomElement element = node.toElement();
+        xmlWriter.writeStartElement(element.tagName());
+        QDomNamedNodeMap attrs = element.attributes();
+        for (int i = 0; i < attrs.count(); ++i) {
+            QDomAttr attr = attrs.item(i).toAttr();
+            xmlWriter.writeAttribute(attr.name(), attr.value());
+        }
+        for (QDomNode child = element.firstChild(); !child.isNull();
+             child = child.nextSibling()) {
+            writeDomNode(xmlWriter, child);
+        }
+        xmlWriter.writeEndElement();
+    } else if (node.isCDATASection()) {
+        xmlWriter.writeCDATA(node.toCDATASection().data());
+    } else if (node.isText()) {
+        // Skip whitespace-only text nodes (formatting between elements) so the
+        // output stays compact, but keep real values like "STEREO" or "250".
+        const QString text = node.toText().data();
+        if (!text.trimmed().isEmpty()) {
+            xmlWriter.writeCharacters(text);
+        }
+    }
+}
+
 // Function to write XML Formatting
 void ProjectView::writeInlineXml(QXmlStreamWriter& xmlWriter, const QString& xmlString) {
     QDomDocument tempDoc;
@@ -104,28 +136,37 @@ void ProjectView::writeInlineXml(QXmlStreamWriter& xmlWriter, const QString& xml
     if (tempDoc.setContent(wrappedXml)) {
         QDomNodeList children = tempDoc.documentElement().childNodes();
         for (int i = 0; i < children.count(); ++i) {
-            QDomNode node = children.at(i);
-            if (node.isElement()) {
-                // Write raw XML
-                QString rawXml;
-                QTextStream stream(&rawXml);
-                node.save(stream, 0); 
-                rawXml.remove(QRegularExpression("[\\n\\t\\r]+"));
-                rawXml.replace(QRegularExpression(">\\s+<"), "><");
-                xmlWriter.device()->write(rawXml.toUtf8());
-            } else {
-                // Write plain text (like "1 - ") normally so it's safely escaped
-                xmlWriter.writeCharacters(node.nodeValue());
-            }
+            writeDomNode(xmlWriter, children.at(i));
         }
-        // QString str = tempDoc.toString();
-        // str.remove(QRegularExpression("[\\n\\t\\r]+"));
-        // str.replace(QRegularExpression(">\\s+<"), "><");
-        // xmlWriter.writeCharacters("");
-        // xmlWriter.device()->write(str.toUtf8());
     } else {
-        // String/Number 
+        // String/Number
         xmlWriter.writeCharacters(xmlString);
+    }
+}
+
+// Returns the modifier field value only if it is active for the modifier's type;
+// returns an empty string for fields disabled by the type, so CMOD ignores them.
+static QString modActiveField(const Modifier& mod, int fieldIdx) {
+    // columns: prob(0), amp(1), rate(2), width(3), spread(4), dir(5), vel(6)
+    static const bool table[7][7] = {
+        /* TREMOLO  */ { true,  true,  true,  false, false, false, false },
+        /* VIBRATO  */ { true,  true,  true,  false, false, false, false },
+        /* GLISSANDO*/ { true,  true,  false, false, false, false, false },
+        /* DETUNE   */ { true,  false, false, false, true,  true,  true  },
+        /* AMPTRANS */ { true,  true,  true,  true,  false, false, false },
+        /* FREQTRANS*/ { true,  true,  true,  true,  false, false, false },
+        /* WAVE_TYPE*/ { false, true,  false, false, false, false, false },
+    };
+    if (mod.type >= 7 || !table[mod.type][fieldIdx]) return {};
+    switch (fieldIdx) {
+        case 0: return mod.probability;
+        case 1: return mod.amplitude;
+        case 2: return mod.rate;
+        case 3: return mod.width;
+        case 4: return mod.detune_spread;
+        case 5: return mod.detune_direction;
+        case 6: return mod.detune_velocity;
+        default: return {};
     }
 }
 
@@ -460,35 +501,35 @@ void ProjectView::save(){
                                 xmlWriter.writeCharacters(itemMod.applyhow_flag ? "0" : "1");
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("Probability");
-                                writeInlineXml(xmlWriter, itemMod.probability);
+                                writeInlineXml(xmlWriter, modActiveField(itemMod, 0));
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("Amplitude");
-                                writeInlineXml(xmlWriter, itemMod.amplitude);
+                                writeInlineXml(xmlWriter, modActiveField(itemMod, 1));
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("Rate");
-                                writeInlineXml(xmlWriter, itemMod.rate);
+                                writeInlineXml(xmlWriter, modActiveField(itemMod, 2));
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("Width");
-                                writeInlineXml(xmlWriter, itemMod.width);
+                                writeInlineXml(xmlWriter, modActiveField(itemMod, 3));
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("DetuneSpread");
-                                writeInlineXml(xmlWriter, itemMod.detune_spread);
+                                writeInlineXml(xmlWriter, modActiveField(itemMod, 4));
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("DetuneDirection");
-                                writeInlineXml(xmlWriter, itemMod.detune_direction);
+                                writeInlineXml(xmlWriter, modActiveField(itemMod, 5));
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("DetuneVelocity");
-                                writeInlineXml(xmlWriter, itemMod.detune_velocity);
+                                writeInlineXml(xmlWriter, modActiveField(itemMod, 6));
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("GroupName");
                                 writeInlineXml(xmlWriter, itemMod.group_name);
                             xmlWriter.writeEndElement();
                             xmlWriter.writeStartElement("PartialResultString");
-                                writeInlineXml(xmlWriter, itemMod.partialresult_string);
+                                writeInlineXml(xmlWriter, itemMod.applyhow_flag ? itemMod.partialresult_string : QString{});
                             xmlWriter.writeEndElement();
-                        xmlWriter.writeEndElement(); 
-                    }   
-                    xmlWriter.writeEndElement(); 
+                        xmlWriter.writeEndElement();
+                    }
+                    xmlWriter.writeEndElement();
               xmlWriter.writeEndElement();
             }
 
@@ -661,35 +702,35 @@ void ProjectView::save(){
                                     xmlWriter.writeCharacters(itemMod.applyhow_flag ? "0" : "1");
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("Probability");
-                                    writeInlineXml(xmlWriter, itemMod.probability);
+                                    writeInlineXml(xmlWriter, modActiveField(itemMod, 0));
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("Amplitude");
-                                    writeInlineXml(xmlWriter, itemMod.amplitude);
+                                    writeInlineXml(xmlWriter, modActiveField(itemMod, 1));
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("Rate");
-                                    writeInlineXml(xmlWriter, itemMod.rate);
+                                    writeInlineXml(xmlWriter, modActiveField(itemMod, 2));
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("Width");
-                                    writeInlineXml(xmlWriter, itemMod.width);
+                                    writeInlineXml(xmlWriter, modActiveField(itemMod, 3));
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("DetuneSpread");
-                                    xmlWriter.writeCharacters(itemMod.detune_spread);
+                                    writeInlineXml(xmlWriter, modActiveField(itemMod, 4));
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("DetuneDirection");
-                                    xmlWriter.writeCharacters(itemMod.detune_direction);
+                                    writeInlineXml(xmlWriter, modActiveField(itemMod, 5));
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("DetuneVelocity");
-                                    xmlWriter.writeCharacters(itemMod.detune_velocity);
+                                    writeInlineXml(xmlWriter, modActiveField(itemMod, 6));
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("GroupName");
-                                    xmlWriter.writeCharacters(itemMod.group_name);
+                                    writeInlineXml(xmlWriter, itemMod.group_name);
                                 xmlWriter.writeEndElement();
                                 xmlWriter.writeStartElement("PartialResultString");
-                                    writeInlineXml(xmlWriter, itemMod.partialresult_string);
+                                    writeInlineXml(xmlWriter, itemMod.applyhow_flag ? itemMod.partialresult_string : QString{});
                                 xmlWriter.writeEndElement();
-                            xmlWriter.writeEndElement(); 
-                        }  
-                        xmlWriter.writeEndElement(); 
+                            xmlWriter.writeEndElement();
+                        }
+                        xmlWriter.writeEndElement();
                     xmlWriter.writeEndElement(); 
               xmlWriter.writeEndElement();  
             }
@@ -967,6 +1008,7 @@ void ProjectView::insertObject() {
             HEvent obj = {};
             obj.type = t;
             obj.name = nameStr;
+            obj.event_layers.append(Layer());
             list.push_back(obj);
             typeStr = ts;
             folder = f;
@@ -993,6 +1035,7 @@ void ProjectView::insertObject() {
             BottomEvent obj = {};
             obj.event.type = bottom;
             obj.event.name = nameStr;
+            obj.event.event_layers.append(Layer());
             pm->bottomevents().push_back(obj);
             typeStr = "Bottom";
             folder = paletteView->folderBottom;
